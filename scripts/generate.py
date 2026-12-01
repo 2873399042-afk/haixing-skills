@@ -63,11 +63,16 @@ from docx.oxml.ns import qn
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
-SKILL_DIR = Path(__file__).resolve().parent.parent
-ASSETS = Path(os.environ.get("SLP_ASSETS", SKILL_DIR / "assets"))
-SRC = ASSETS / "感统教案模板.docx"
-LIB = ASSETS / "活动库.json"
-ROSTER = Path(os.environ.get("SLP_ROSTER", ASSETS / "儿童名册.json"))
+_HERE = Path(__file__).resolve().parent.parent
+if (_HERE / "assets" / "感统教案模板.docx").exists():          # skill 布局
+    ASSETS = Path(os.environ.get("SLP_ASSETS", _HERE / "assets"))
+    SRC = ASSETS / "感统教案模板.docx"
+    LIB = ASSETS / "活动库.json"
+    ROSTER = Path(os.environ.get("SLP_ROSTER", ASSETS / "儿童名册.json"))
+else:                                                          # 工作区布局
+    SRC = _HERE / "感统教案模板.docx"
+    LIB = _HERE / "知识库" / "活动库.json"
+    ROSTER = Path(os.environ.get("SLP_ROSTER", _HERE / "知识库" / "儿童名册.json"))
 
 LABEL_LESSON = True     # 教案表首列：教学对象 / 教学日期（False 则用模板的 姓名 / 日期）
 RECORD_TITLE = True     # 记录表标题：康复训练记录（内容及评价）
@@ -598,12 +603,15 @@ def build(content, out_path):
         elif role == "iw":
             wk = weeks[i_w]
             i_w += 1
+            md = str(wk.get("日期", ""))
             try:
-                day = int(str(wk.get("日期", "")).split(".")[-1])
-            except ValueError:
-                day = ""
+                mm, dd = [int(x) for x in md.split(".")[:2]]
+                year = "".join(c for c in str(month) if c.isdigit())[:4]
+                date_txt = f"{year}年{mm}月{dd}日"
+            except (ValueError, IndexError):
+                date_txt = f"{month}{md}日"
             set_p_text(e, f" 姓名：{child.get('姓名', '')}            年龄：{child.get('年龄') or '  '}岁"
-                          f"            日期: {month}{day}日", proto_rpr)
+                          f"            日期: {date_txt}", proto_rpr)
         elif role == "tj":
             flat = [ls for wk in weeks for ls in wk.get("教案", [])]
             ls = flat[i_j]
