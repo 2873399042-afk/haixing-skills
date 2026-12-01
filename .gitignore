@@ -1,0 +1,5 @@
+儿童名册.json
+__pycache__/
+*.pyc
+输出/
+.DS_Store
