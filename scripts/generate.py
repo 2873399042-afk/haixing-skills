@@ -4,7 +4,8 @@
 小海星感统教案自动生成器
 =========================
 用法：
-    python3 教案生成器/generate.py 教案生成器/示例内容.json 输出.docx
+    python3 scripts/generate.py --help
+    python3 scripts/generate.py 内容.json 输出.docx
 
 原理：以 感统教案模板.docx 为唯一母版，复制其中的段落/表格 XML 后原位填字，
       不新建表格样式、不改字号、不改列宽，因此格式与模板一致。
@@ -47,6 +48,7 @@
   "康复内容": "感觉统合训练"
 }
 """
+import argparse
 import calendar
 import copy
 import datetime
@@ -603,13 +605,7 @@ def build(content, out_path):
         elif role == "iw":
             wk = weeks[i_w]
             i_w += 1
-            md = str(wk.get("日期", ""))
-            try:
-                mm, dd = [int(x) for x in md.split(".")[:2]]
-                year = "".join(c for c in str(month) if c.isdigit())[:4]
-                date_txt = f"{year}年{mm}月{dd}日"
-            except (ValueError, IndexError):
-                date_txt = f"{month}{md}日"
+            date_txt = format_week_date(month, str(wk.get("日期", "")))
             set_p_text(e, f" 姓名：{child.get('姓名', '')}            年龄：{child.get('年龄') or '  '}岁"
                           f"            日期: {date_txt}", proto_rpr)
         elif role == "tj":
@@ -669,6 +665,7 @@ def build(content, out_path):
 
     protect_tables(doc)
     shrink_sect_paragraphs(doc)
+    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(out_path))
     return out_path
 
@@ -685,84 +682,160 @@ def month_days(month_str):
     return calendar.monthrange(int(digits[0]), int(digits[1]))[1]
 
 
+def format_week_date(month, value):
+    try:
+        date = datetime.date.fromisoformat(value)
+    except ValueError:
+        # 旧 JSON 入口的周日期仍支持 M.D。
+        try:
+            mm, dd = [int(x) for x in value.split(".")[:2]]
+            year = "".join(c for c in str(month) if c.isdigit())[:4]
+            return f"{year}年{mm}月{dd}日"
+        except ValueError:
+            return f"{month}{value}日"
+    return f"{date.year}年{date.month}月{date.day}日"
+
+
+def parse_schedule(month, dates, time, times):
+    month_parts = re.fullmatch(r"([0-9]{4})\s*(?:年\s*([0-9]{1,2})\s*月|[-/]([0-9]{1,2}))",
+                               month.strip())
+    if not month_parts:
+        raise ValueError(f"计划月份「{month}」格式不正确，请使用 YYYY年M月。")
+    year = int(month_parts[1])
+    number = int(month_parts[2] or month_parts[3])
+    if year < 1 or not 1 <= number <= 12:
+        raise ValueError(f"计划月份「{month}」不是有效的年月。")
+    if not dates:
+        raise ValueError("请提供至少一个上课日期。")
+    if times is not None and len(times) != len(dates):
+        raise ValueError(f"逐节时间有 {len(times)} 项，上课日期有 {len(dates)} 项，两者数量必须一致。")
+
+    schedule = []
+    for raw_date, raw_time in zip(dates, times if times is not None else [time] * len(dates)):
+        date_parts = re.fullmatch(r"([0-9]{1,2})\.([0-9]{1,2})", raw_date.strip())
+        if not date_parts:
+            raise ValueError(f"上课日期「{raw_date}」格式不正确，请使用 M.D（如 11.4）。")
+        if int(date_parts[1]) != number:
+            raise ValueError(f"上课日期「{raw_date}」不在计划月份 {month} 内。")
+        try:
+            date = datetime.date(year, number, int(date_parts[2]))
+        except ValueError as exc:
+            raise ValueError(f"{month}没有「{raw_date}」这一天。") from exc
+        time_text = raw_time.strip()
+        time_parts = re.fullmatch(r"([0-9]{1,2}):([0-9]{2})\s*[-–—]\s*([0-9]{1,2}):([0-9]{2})", time_text)
+        try:
+            if not time_parts:
+                raise ValueError
+            start_hour, start_minute, end_hour, end_minute = map(int, time_parts.groups())
+            start = datetime.time(start_hour, start_minute)
+            end = datetime.time(end_hour, end_minute)
+        except ValueError as exc:
+            raise ValueError(f"「{raw_date}」的上课时间「{raw_time}」无效，请使用 24 小时制，如 9:00-10:00。") from exc
+        if end <= start:
+            raise ValueError(f"「{raw_date}」的上课时间「{raw_time}」结束时间必须晚于开始时间。")
+        schedule.append((date, start, time_text))
+    schedule.sort(key=lambda session: (session[0], session[1]))
+    return schedule
+
+
 def load_lib():
     try:
         data = json.loads(LIB.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
-    return {c: [x for x in data.get(c, []) if isinstance(x, dict)] for c in CATS}
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"活动库 {LIB} 的 JSON 格式错误（第 {exc.lineno} 行，第 {exc.colno} 列）。") from exc
+    except (OSError, UnicodeError) as exc:
+        raise ValueError(f"无法读取活动库 {LIB}：{exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"活动库 {LIB} 的顶层必须是 JSON 对象。")
 
-
-def week_monday(month, md):
-    """把 11.4 换算成该周周一的 11.2 写法。"""
-    try:
-        y, m = [int(x) for x in re.findall(r"\d+", str(month))[:2]]
-        d = int(str(md).split(".")[-1])
-        dt = datetime.date(y, m, d)
-        mon = dt - datetime.timedelta(days=dt.weekday())
-        return f"{mon.month}.{mon.day}"
-    except (ValueError, IndexError):
-        return md
-
-
-def auto_content(name, month, dates, time="9:00-10:00", teacher="", site="", times=None):
-    """从活动库全随机抽题：每次生成都不一样，同一孩子也不固定。"""
-    lib = load_lib()
-    times = times or []
-    n = len(dates)
-    picks = {}
     for cat in CATS:
-        pool = lib.get(cat) or []
-        if not pool:
-            picks[cat] = []
-            continue
-        if n <= len(pool):
-            picks[cat] = random.sample(pool, n)
-        else:
-            picks[cat] = [random.choice(pool) for _ in range(n)]
-    # 每 2 份日计划配 1 张周目标表：一周 1 次课时＝两周合并成一份周计划 + 两份日计划
-    lessons, act_of = [], []
-    for i, d in enumerate(dates):
-        items = [picks[c][i] for c in CATS if picks[c]]
+        pool = data.get(cat, [])
+        if not isinstance(pool, list):
+            raise ValueError(f"活动库「{cat}」必须是列表。")
+        names = set()
+        for index, activity in enumerate(pool, 1):
+            label = f"活动库「{cat}」第 {index} 项"
+            if not isinstance(activity, dict):
+                raise ValueError(f"{label}必须是 JSON 对象。")
+            for field in ("名称", "描述", "教具"):
+                value = activity.get(field)
+                if not isinstance(value, str) or (field != "教具" and not value.strip()):
+                    raise ValueError(f"{label}的「{field}」无效。名称和描述需为非空文字，无教具时填空字符串。")
+            name = activity["名称"].strip()
+            if name in names:
+                raise ValueError(f"{label}的名称「{name}」在该类别中重复。")
+            names.add(name)
+    return {cat: data.get(cat, []) for cat in CATS}
+
+
+def pick_activities(lib, count, allow_repeat):
+    shortages = []
+    for cat, pool in lib.items():
+        size = len(pool)
+        if not size or (size < count and not allow_repeat):
+            shortages.append(f"{cat}有 {size} 项，需要 {count} 项，还缺 {count - size} 项")
+    if shortages:
+        hint = "请补充活动库。"
+        if all(lib.values()):
+            hint = "请补充活动库，或在确认允许复用后加 --allow-repeat。"
+        raise ValueError(f"活动库不足：{'；'.join(shortages)}。{hint}")
+
+    picks = {}
+    for cat, pool in lib.items():
+        selected = random.sample(pool, min(count, len(pool)))
+        if len(selected) < count:
+            selected.extend(random.choices(pool, k=count - len(selected)))
+        picks[cat] = selected
+    return picks
+
+
+def auto_content(name, month, dates, time="9:00-10:00", teacher="", site="", times=None, *, allow_repeat=False):
+    """校验排课后，每类独立随机选取活动。"""
+    if not name.strip():
+        raise ValueError("请提供孩子姓名。")
+    schedule = parse_schedule(month, dates, time, times)
+    picks = pick_activities(load_lib(), len(schedule), allow_repeat)
+
+    lessons, by_week = [], []
+    for i, (date, _, time_text) in enumerate(schedule):
+        items = [picks[cat][i] for cat in CATS]
         tools = []
         for it in items:
-            for t in str(it.get("教具", "")).split("、"):
+            for t in map(str.strip, it["教具"].split("、")):
                 if t and t not in tools:
                     tools.append(t)
         lessons.append({
-            "日期": d,
-            "时间": times[i] if i < len(times) and times[i] else time,
+            "日期": f"{date.month}.{date.day}",
+            "时间": time_text,
             "教学目标": [it["名称"] for it in items],
             "完成评价": ["", "", ""],
             "教具": "、".join(tools),
             "教法": "讲授、示范",
             "学法": "游戏、模仿",
-            "过程": [{"名称": it["名称"], "描述": it.get("描述", "")} for it in items],
+            "过程": [{"名称": it["名称"], "描述": it["描述"]} for it in items],
             "家长同训": {"现场沟通": "", "参与教学": ""},
             "记录评分": {},
         })
-        act_of.append({c: picks[c][i]["名称"] for c in CATS if picks[c]})
-    # 周计划口径：默认一周一份；仅当「连续两周各只有 1 节课」时合并成 1 份周计划 + 2 份日计划
-    by_week = []
-    for i, d in enumerate(dates):
-        mon = week_monday(month, d)
+        mon = date - datetime.timedelta(days=date.weekday())
         if by_week and by_week[-1][0] == mon:
             by_week[-1][1].append(i)
         else:
-            by_week.append([mon, [i]])
+            by_week.append((mon, [i]))
+    # 仅当两个自然周连续且各有一节课时，合并为一份周计划。
     groups, k = [], 0
     while k < len(by_week):
         mon, idx = by_week[k]
-        if len(idx) == 1 and k + 1 < len(by_week) and len(by_week[k + 1][1]) == 1:
-            groups.append((mon, idx + by_week[k + 1][1]))
-            k += 2
-        else:
-            groups.append((mon, idx))
-            k += 1
+        k += 1
+        if len(idx) == 1 and k < len(by_week):
+            next_mon, next_idx = by_week[k]
+            if len(next_idx) == 1 and (next_mon - mon).days == 7:
+                idx = idx + next_idx
+                k += 1
+        groups.append((mon, idx))
     weeks = [{
-        "日期": mon,
-        "时间": times[idx[0]] if idx[0] < len(times) and times[idx[0]] else time,
-        "周目标": {c: [act_of[i][c] for i in idx] for c in CATS if picks[c]},
+        "日期": mon.isoformat(),
+        "时间": lessons[idx[0]]["时间"],
+        "周目标": {cat: [picks[cat][i]["名称"] for i in idx] for cat in CATS},
         "完成情况": ["", "", ""],
         "教案": [lessons[i] for i in idx],
     } for mon, idx in groups]
@@ -773,7 +846,7 @@ def auto_content(name, month, dates, time="9:00-10:00", teacher="", site="", tim
         "康复人员": teacher or "殷素素",
         "场地": site or "感统室01",
         "康复内容": "感觉统合训练",
-        "月计划": {c: [p["名称"] for p in picks[c]] for c in CATS if picks[c]},
+        "月计划": {cat: [p["名称"] for p in picks[cat]] for cat in CATS},
         "周": weeks,
         "记录效果": {"满意": [], "较好": [], "一般": []},
     }
@@ -781,30 +854,45 @@ def auto_content(name, month, dates, time="9:00-10:00", teacher="", site="", tim
 
 def main():
     args = sys.argv[1:]
-    if "--name" in args:
-        def opt(k, default=""):
-            return args[args.index(k) + 1] if k in args else default
-
-        name = opt("--name")
-        month = opt("--month")
-        dates = [x.strip() for x in opt("--dates").split(",") if x.strip()]
-        times = [x.strip() for x in opt("--times").split(",") if x.strip()]
-        out = opt("--out") or f"输出/{name}_{month}_感统教案.docx"
-        content = auto_content(name, month, dates, opt("--time", "9:00-10:00"),
-                               opt("--teacher"), opt("--site"), times)
-        build(content, out)
-        print("已生成：", out)
-        print("本次抽到的活动：")
-        for cat in CATS:
-            print("  ", cat, "→", "、".join(content["月计划"].get(cat, [])))
+    if args and not args[0].startswith("-"):
+        parser = argparse.ArgumentParser(description="按已有内容 JSON 生成感统教案。")
+        parser.add_argument("content_json", type=Path)
+        parser.add_argument("output_docx", type=Path)
+        options = parser.parse_args(args)
+        content = json.loads(options.content_json.read_text(encoding="utf-8"))
+        out = build(content, options.output_docx)
+        print(f"已生成：{out}")
         return
 
-    if len(args) < 2:
-        print(__doc__)
-        sys.exit(1)
-    content = json.loads(Path(args[0]).read_text(encoding="utf-8"))
-    out = build(content, args[1])
-    print(f"已生成：{out}")
+    parser = argparse.ArgumentParser(
+        description="按排课生成小海星感统训练教案。",
+        epilog="也支持已有内容 JSON：python3 scripts/generate.py 内容.json 输出.docx",
+    )
+    parser.add_argument("--name", required=True, type=str.strip, help="孩子姓名")
+    parser.add_argument("--month", required=True, type=str.strip, help="计划月份，如 2026年11月")
+    parser.add_argument("--dates", required=True, help="逗号分隔的上课日期，如 11.4,11.11")
+    time_args = parser.add_mutually_exclusive_group(required=True)
+    time_args.add_argument("--time", help="所有课次的统一时间，如 9:00-10:00")
+    time_args.add_argument("--times", help="逗号分隔的逐节时间，按输入日期的顺序填写")
+    parser.add_argument("--teacher", default="", type=str.strip, help="康复人员，默认殷素素")
+    parser.add_argument("--site", default="", type=str.strip, help="场地，默认感统室01")
+    parser.add_argument("--out", type=Path, help="DOCX 输出路径，默认保存到输出目录")
+    parser.add_argument("--allow-repeat", action="store_true", help="活动不足时允许复用已有活动")
+    options = parser.parse_args(args)
+    dates = re.split(r"[,，]", options.dates) if options.dates.strip() else []
+    times = re.split(r"[,，]", options.times) if options.times is not None else None
+    filename = re.sub(r'[<>:"/\\|?*]', "-", f"{options.name}_{options.month}_感统教案.docx")
+    out = options.out or Path("输出") / filename
+    try:
+        content = auto_content(options.name, options.month, dates, options.time,
+                               options.teacher, options.site, times, allow_repeat=options.allow_repeat)
+        build(content, out)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+    print("已生成：", out)
+    print("本次抽到的活动：")
+    for cat, activities in content["月计划"].items():
+        print("  ", cat, "→", "、".join(activities))
 
 
 if __name__ == "__main__":
