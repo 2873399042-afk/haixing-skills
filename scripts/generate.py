@@ -57,9 +57,11 @@ import os
 import random
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 from docx import Document
+from docx.enum.section import WD_ORIENT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.table import Table
@@ -501,7 +503,7 @@ def cat_lines(plan, prefix_numbers=True, tail=False):
     return out
 
 
-def build(content, out_path):
+def build(content, out_path, *, validate=False):
     doc = Document(str(SRC))
     body = doc.element.body
     kids = list(body.iterchildren())
@@ -665,9 +667,155 @@ def build(content, out_path):
 
     protect_tables(doc)
     shrink_sect_paragraphs(doc)
-    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
-    doc.save(str(out_path))
+    destination = Path(out_path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if validate:
+        # 先重读已保存的文件。校验失败时保留同路径上的原有教案。
+        with tempfile.NamedTemporaryFile(dir=destination.parent, suffix=".docx", delete=False) as saved:
+            temporary = Path(saved.name)
+        try:
+            doc.save(str(temporary))
+            validate_blank_plan(Document(str(temporary)), content, child)
+            temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+    else:
+        doc.save(str(destination))
     return out_path
+
+
+def expect_text(actual, expected, field):
+    if actual.strip() != str(expected).strip():
+        if expected == "":
+            raise ValueError(f"输出校验失败：{field}应留空。")
+        raise ValueError(f"输出校验失败：{field}与预期不符。")
+
+
+def expect_table(table, rows, columns, name):
+    shape = (len(table.rows), len(table.columns))
+    if shape != (rows, columns):
+        raise ValueError(f"输出校验失败：{name}应为 {rows} 行 × {columns} 列，实际为 {shape[0]} 行 × {shape[1]} 列。")
+    for i, row in enumerate(table.rows, 1):
+        if len(row.cells) != columns:
+            raise ValueError(f"输出校验失败：{name}第 {i} 行的合并单元格与列数不符。")
+
+
+def paragraph_text(element, doc, field):
+    if element is None or element.tag != qn("w:p"):
+        raise ValueError(f"输出校验失败：缺少{field}。")
+    return Paragraph(element, doc).text
+
+
+def validate_blank_plan(doc, content, child):
+    """校验排课入口生成的课前教案。已有记录 JSON 可保留人工填写内容。"""
+    weeks = content["周"]
+    lessons = [lesson for week in weeks for lesson in week["教案"]]
+    tables = doc.tables
+    expected_count = 3 + len(weeks) + len(lessons)
+    if len(tables) != expected_count:
+        raise ValueError(f"输出校验失败：应有 {expected_count} 张表（{len(weeks)} 张周计划、"
+                         f"{len(lessons)} 张日教案及 3 张固定表），实际为 {len(tables)} 张。")
+
+    sections = doc.sections
+    expected_sections = [(210, 297, WD_ORIENT.PORTRAIT), (297, 210, WD_ORIENT.LANDSCAPE),
+                         (210, 297, WD_ORIENT.PORTRAIT)]
+    if len(sections) != len(expected_sections):
+        raise ValueError("输出校验失败：文档应有纵向、横向、纵向三个分节。")
+    for i, (section, expected) in enumerate(zip(sections, expected_sections), 1):
+        size = tuple(round(length.mm) if length is not None else None
+                     for length in (section.page_width, section.page_height))
+        if (*size, section.orientation) != expected:
+            orientation = "横向" if expected[2] == WD_ORIENT.LANDSCAPE else "纵向"
+            raise ValueError(f"输出校验失败：第 {i} 节应为 A4 {orientation}。")
+
+    month = content["月份"]
+    name, age = child["姓名"], child.get("年龄", "")
+    month_table = tables[0]
+    expect_table(month_table, 7, 9, "月目标表")
+    expect_text(month_table.cell(0, 2).text, name, "月目标表姓名")
+    expect_text(month_table.cell(0, 8).text, age, "月目标表年龄")
+    expect_text(month_table.cell(5, 6).text, month, "月目标表计划月份")
+    expect_text(month_table.cell(5, 1).text, "", "月目标表家长签名")
+    expect_text(month_table.cell(6, 1).text, "", "月目标表康复人员签字")
+
+    table_index = 1
+    for week_index, week in enumerate(weeks, 1):
+        table = tables[table_index]
+        label = f"第 {week_index} 张周计划"
+        expect_table(table, 4, 2, label)
+        info = paragraph_text(table._tbl.getprevious(), doc, f"{label}的基本信息")
+        fields = re.fullmatch(r"\s*姓名：(.*?)\s+年龄：(.*?)岁\s+日期:\s*(.*?)\s*", info)
+        if not fields:
+            raise ValueError(f"输出校验失败：{label}缺少姓名、年龄或周日期信息。")
+        week_date = format_week_date(month, week["日期"])
+        for actual, expected, field in zip(fields.groups(), (name, age, week_date), ("姓名", "年龄", "周日期")):
+            expect_text(actual, expected, f"{label}{field}")
+        for row, field in enumerate(("完成情况", "家长签字", "康复人员签字"), 1):
+            expect_text(table.cell(row, 1).text, "", f"{label}{field}")
+        table_index += 1
+        for lesson_index, lesson in enumerate(week["教案"], 1):
+            validate_lesson_table(tables[table_index], lesson, name, f"第 {week_index} 份周计划的第 {lesson_index} 张日教案")
+            table_index += 1
+
+    validate_record_table(doc, tables[-2], content, lessons, name, age, month)
+    validate_attendance_table(tables[-1], month, child)
+
+
+def validate_record_table(doc, record, content, lessons, name, age, month):
+    detail_count = sum(record_counts(content))
+    expect_table(record, 2 + detail_count + 3, 2 + len(lessons), "训练记录表")
+    for column, (cell, lesson) in enumerate(zip(record.rows[1].cells[2:], lessons), 1):
+        expect_text(cell.text, lesson["日期"], f"训练记录表第 {column} 节课的日期")
+    for row_index, row in enumerate(record.rows[2:], 3):
+        field = "评分" if row_index <= 2 + detail_count else "训练效果"
+        for column, cell in enumerate(row.cells[2:], 1):
+            expect_text(cell.text, "", f"训练记录表第 {row_index} 行第 {column} 节课的{field}")
+    info_element = record._tbl.getnext()
+    info = paragraph_text(info_element, doc, "训练记录表的基本信息")
+    fields = re.fullmatch(r"\s*姓名：\s*(.*?)\s+年龄：\s*(.*?)\s*岁\s+日期：\s*(.*?)\s+康复人员：\s*(.*?)\s*", info)
+    if not fields:
+        raise ValueError("输出校验失败：训练记录表缺少姓名、年龄、月份或康复人员信息。")
+    for actual, expected, field in zip(fields.groups(), (name, age, month, content["康复人员"]),
+                                       ("姓名", "年龄", "月份", "康复人员")):
+        expect_text(actual, expected, f"训练记录表{field}")
+    note = paragraph_text(info_element.getnext(), doc, "训练记录表的备注和家长签字栏")
+    _, signature_label, signature = note.rpartition("家长签字：")
+    if not signature_label:
+        raise ValueError("输出校验失败：训练记录表缺少家长签字栏。")
+    expect_text(signature, "", "训练记录表家长签字")
+
+
+def validate_attendance_table(attendance, month, child):
+    days, number = month_days(month), month_no(month)
+    expect_table(attendance, 4 + days, 5, "出勤表")
+    expect_text(attendance.cell(1, 4).text, number, "出勤表月份")
+    fields = re.fullmatch(r"\s*姓名：(.*?)\s+性别：(.*?)\s+出生年月：(.*?)\s*", attendance.cell(2, 0).text)
+    if not fields:
+        raise ValueError("输出校验失败：出勤表缺少姓名、性别或出生年月栏。")
+    expect_text(fields[1], child["姓名"], "出勤表姓名")
+    expect_text(fields[2], child.get("性别", ""), "出勤表性别")
+    expect_text(fields[3], "", "出勤表出生年月")
+    for day, row in enumerate(attendance.rows[4:], 1):
+        label = f"出勤表 {number} 月 {day} 日"
+        expect_text(row.cells[0].text, f"{number}月{day}日", f"{label}的日期")
+        for cell, field in zip(row.cells[1:], ("康复时间", "康复人员", "康复内容", "备注")):
+            expect_text(cell.text, "", f"{label}的{field}")
+
+
+def validate_lesson_table(table, lesson, name, label):
+    expect_table(table, 12, 6, label)
+    expect_text(table.cell(0, 1).text, name, f"{label}姓名")
+    expect_text(table.cell(1, 1).text, lesson["日期"], f"{label}日期")
+    expect_text(table.cell(1, 5).text, lesson["时间"], f"{label}时间")
+    for row, cat in enumerate(CATS, 4):
+        expect_text(table.cell(row, 4).text, "独立完成□ 辅助完成□ 未完成□", f"{label}的{cat}完成情况")
+    participation = table.cell(11, 1).text.splitlines()
+    if len(participation) != 3:
+        raise ValueError(f"输出校验失败：{label}的家长同训栏应包含两项勾选和家长签字栏。")
+    for i, line in enumerate(participation[:2], 1):
+        if not re.fullmatch(r".*？\s*是□\s+否□\s*", line):
+            raise ValueError(f"输出校验失败：{label}的家长同训第 {i} 项应保留空白勾选框。")
+    expect_text(participation[2], "家长签字：", f"{label}家长签字栏")
 
 
 def month_no(month_str):
@@ -886,7 +1034,7 @@ def main():
     try:
         content = auto_content(options.name, options.month, dates, options.time,
                                options.teacher, options.site, times, allow_repeat=options.allow_repeat)
-        build(content, out)
+        build(content, out, validate=True)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     print("已生成：", out)
