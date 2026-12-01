@@ -85,6 +85,7 @@ RECORD_TOTAL_W = 14598  # 记录表总宽（twips），与模板一致
 RECORD_ROW_PER_CAT = 4  # 每类训练的明细行数（样例口径）
 
 CATS = ["感觉统合训练", "生活自理能力训练", "社会适应能力训练"]
+PLAN_VERSION = 1
 FILL_ATTENDANCE = False  # 出勤记录表由人工填写：只生成空白表（月份/姓名/日期已就位），不填上课记录
 VERDICTS = {"独立完成": ("√", "□", "□"), "辅助完成": ("□", "√", "□"),
             "未完成": ("□", "□", "√")}
@@ -844,7 +845,7 @@ def format_week_date(month, value):
     return f"{date.year}年{date.month}月{date.day}日"
 
 
-def parse_schedule(month, dates, time, times):
+def parse_month(month):
     month_parts = re.fullmatch(r"([0-9]{4})\s*(?:年\s*([0-9]{1,2})\s*月|[-/]([0-9]{1,2}))",
                                month.strip())
     if not month_parts:
@@ -853,6 +854,43 @@ def parse_schedule(month, dates, time, times):
     number = int(month_parts[2] or month_parts[3])
     if year < 1 or not 1 <= number <= 12:
         raise ValueError(f"计划月份「{month}」不是有效的年月。")
+    return year, number
+
+
+def parse_lesson_date(year, month, raw_date):
+    parts = re.fullmatch(r"([0-9]{1,2})\.([0-9]{1,2})", raw_date.strip())
+    if not parts:
+        raise ValueError(f"上课日期「{raw_date}」格式不正确，请使用 M.D（如 11.4）。")
+    if int(parts[1]) != month:
+        raise ValueError(f"上课日期「{raw_date}」不在计划月份 {year}年{month}月内。")
+    try:
+        return datetime.date(year, month, int(parts[2]))
+    except ValueError as exc:
+        raise ValueError(f"{year}年{month}月没有「{raw_date}」这一天。") from exc
+
+
+def date_label(date):
+    return f"{date.month}.{date.day}"
+
+
+def parse_lesson_time(raw_date, raw_time):
+    time_text = raw_time.strip()
+    parts = re.fullmatch(r"([0-9]{1,2}):([0-9]{2})\s*[-–—]\s*([0-9]{1,2}):([0-9]{2})", time_text)
+    try:
+        if not parts:
+            raise ValueError
+        start_hour, start_minute, end_hour, end_minute = map(int, parts.groups())
+        start = datetime.time(start_hour, start_minute)
+        end = datetime.time(end_hour, end_minute)
+    except ValueError as exc:
+        raise ValueError(f"「{raw_date}」的上课时间「{raw_time}」无效，请使用 24 小时制，如 9:00-10:00。") from exc
+    if end <= start:
+        raise ValueError(f"「{raw_date}」的上课时间「{raw_time}」结束时间必须晚于开始时间。")
+    return start, time_text
+
+
+def parse_schedule(month, dates, time, times):
+    year, number = parse_month(month)
     if not dates:
         raise ValueError("请提供至少一个上课日期。")
     if times is not None and len(times) != len(dates):
@@ -860,30 +898,23 @@ def parse_schedule(month, dates, time, times):
 
     schedule = []
     for raw_date, raw_time in zip(dates, times if times is not None else [time] * len(dates)):
-        date_parts = re.fullmatch(r"([0-9]{1,2})\.([0-9]{1,2})", raw_date.strip())
-        if not date_parts:
-            raise ValueError(f"上课日期「{raw_date}」格式不正确，请使用 M.D（如 11.4）。")
-        if int(date_parts[1]) != number:
-            raise ValueError(f"上课日期「{raw_date}」不在计划月份 {month} 内。")
-        try:
-            date = datetime.date(year, number, int(date_parts[2]))
-        except ValueError as exc:
-            raise ValueError(f"{month}没有「{raw_date}」这一天。") from exc
-        time_text = raw_time.strip()
-        time_parts = re.fullmatch(r"([0-9]{1,2}):([0-9]{2})\s*[-–—]\s*([0-9]{1,2}):([0-9]{2})", time_text)
-        try:
-            if not time_parts:
-                raise ValueError
-            start_hour, start_minute, end_hour, end_minute = map(int, time_parts.groups())
-            start = datetime.time(start_hour, start_minute)
-            end = datetime.time(end_hour, end_minute)
-        except ValueError as exc:
-            raise ValueError(f"「{raw_date}」的上课时间「{raw_time}」无效，请使用 24 小时制，如 9:00-10:00。") from exc
-        if end <= start:
-            raise ValueError(f"「{raw_date}」的上课时间「{raw_time}」结束时间必须晚于开始时间。")
+        date = parse_lesson_date(year, number, raw_date)
+        start, time_text = parse_lesson_time(raw_date, raw_time)
         schedule.append((date, start, time_text))
     schedule.sort(key=lambda session: (session[0], session[1]))
     return schedule
+
+
+def activity_snapshot(activity, label):
+    if not isinstance(activity, dict):
+        raise ValueError(f"{label}必须是 JSON 对象。")
+    snapshot = {}
+    for field in ("名称", "描述", "教具"):
+        value = activity.get(field)
+        if not isinstance(value, str) or (field != "教具" and not value.strip()):
+            raise ValueError(f"{label}的「{field}」无效。名称和描述需为非空文字，无教具时填空字符串。")
+        snapshot[field] = value
+    return snapshot
 
 
 def load_lib():
@@ -903,13 +934,7 @@ def load_lib():
         names = set()
         for index, activity in enumerate(pool, 1):
             label = f"活动库「{cat}」第 {index} 项"
-            if not isinstance(activity, dict):
-                raise ValueError(f"{label}必须是 JSON 对象。")
-            for field in ("名称", "描述", "教具"):
-                value = activity.get(field)
-                if not isinstance(value, str) or (field != "教具" and not value.strip()):
-                    raise ValueError(f"{label}的「{field}」无效。名称和描述需为非空文字，无教具时填空字符串。")
-            name = activity["名称"].strip()
+            name = activity_snapshot(activity, label)["名称"].strip()
             if name in names:
                 raise ValueError(f"{label}的名称「{name}」在该类别中重复。")
             names.add(name)
@@ -939,22 +964,43 @@ def pick_activities(lib, count, allow_repeat):
 
 def auto_content(name, month, dates, time="9:00-10:00", teacher="", site="", times=None, *, allow_repeat=False):
     """校验排课后，每类独立随机选取活动。"""
+    return content_from_plan(new_plan(name, month, dates, time, teacher, site, times, allow_repeat=allow_repeat))
+
+
+def new_plan(name, month, dates, time, teacher, site, times, *, allow_repeat):
     if not name.strip():
         raise ValueError("请提供孩子姓名。")
     schedule = parse_schedule(month, dates, time, times)
     picks = pick_activities(load_lib(), len(schedule), allow_repeat)
+    return {
+        "版本": PLAN_VERSION,
+        "姓名": name,
+        "月份": month,
+        "康复人员": teacher or "殷素素",
+        "场地": site or "感统室01",
+        "课次": [{
+            "日期": date_label(date),
+            "时间": time_text,
+            "活动": {cat: picks[cat][i] for cat in CATS},
+        } for i, (date, _, time_text) in enumerate(schedule)],
+    }
 
+
+def content_from_plan(plan):
+    appointments = plan["课次"]
+    year, month = parse_month(plan["月份"])
     lessons, by_week = [], []
-    for i, (date, _, time_text) in enumerate(schedule):
-        items = [picks[cat][i] for cat in CATS]
+    for i, appointment in enumerate(appointments):
+        date = parse_lesson_date(year, month, appointment["日期"])
+        items = [appointment["活动"][cat] for cat in CATS]
         tools = []
         for it in items:
             for t in map(str.strip, it["教具"].split("、")):
                 if t and t not in tools:
                     tools.append(t)
         lessons.append({
-            "日期": f"{date.month}.{date.day}",
-            "时间": time_text,
+            "日期": appointment["日期"],
+            "时间": appointment["时间"],
             "教学目标": [it["名称"] for it in items],
             "完成评价": ["", "", ""],
             "教具": "、".join(tools),
@@ -983,25 +1029,178 @@ def auto_content(name, month, dates, time="9:00-10:00", teacher="", site="", tim
     weeks = [{
         "日期": mon.isoformat(),
         "时间": lessons[idx[0]]["时间"],
-        "周目标": {cat: [picks[cat][i]["名称"] for i in idx] for cat in CATS},
+        "周目标": {cat: [appointments[i]["活动"][cat]["名称"] for i in idx] for cat in CATS},
         "完成情况": ["", "", ""],
         "教案": [lessons[i] for i in idx],
     } for mon, idx in groups]
     return {
-        "儿童": {"姓名": name, "性别": "", "年龄": "",
+        "儿童": {"姓名": plan["姓名"], "性别": "", "年龄": "",
                  "主要问题": "感觉统合，生活自理能力，社会适应能力"},
-        "月份": month,
-        "康复人员": teacher or "殷素素",
-        "场地": site or "感统室01",
+        "月份": plan["月份"],
+        "康复人员": plan["康复人员"],
+        "场地": plan["场地"],
         "康复内容": "感觉统合训练",
-        "月计划": {cat: [p["名称"] for p in picks[cat]] for cat in CATS},
+        "月计划": {cat: [appointment["活动"][cat]["名称"] for appointment in appointments] for cat in CATS},
         "周": weeks,
         "记录效果": {"满意": [], "较好": [], "一般": []},
     }
 
 
+def validate_saved_plan(plan):
+    if not isinstance(plan, dict) or type(plan.get("版本")) is not int or plan["版本"] != PLAN_VERSION:
+        raise ValueError(f"无法识别计划文件。请使用首次生成时保存的版本 {PLAN_VERSION} 计划。")
+    validated = {"版本": PLAN_VERSION}
+    for key in ("姓名", "月份", "康复人员", "场地"):
+        value = plan.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"计划文件的「{key}」须为非空文字。")
+        validated[key] = value
+    year, month = parse_month(validated["月份"])
+    appointments = plan.get("课次")
+    if not isinstance(appointments, list) or not appointments:
+        raise ValueError("计划文件须有至少一节课。")
+    slots = {}
+    for i, appointment in enumerate(appointments, 1):
+        if not isinstance(appointment, dict):
+            raise ValueError(f"计划文件第 {i} 节课须为 JSON 对象。")
+        raw_date, raw_time = appointment.get("日期"), appointment.get("时间")
+        if not isinstance(raw_date, str) or not isinstance(raw_time, str):
+            raise ValueError(f"计划文件第 {i} 节课缺少日期或时间。")
+        date = parse_lesson_date(year, month, raw_date)
+        if date in slots:
+            raise ValueError(f"「{raw_date}」已有一节课。局部重出的计划按每天一节保存。")
+        _, time_text = parse_lesson_time(raw_date, raw_time)
+        activities = appointment.get("活动")
+        if not isinstance(activities, dict) or set(activities) != set(CATS):
+            raise ValueError(f"计划文件「{raw_date}」的活动须覆盖三类训练。")
+        slots[date] = {
+            "日期": date_label(date),
+            "时间": time_text,
+            "活动": {cat: activity_snapshot(activities[cat], f"计划文件「{raw_date}」的{cat}")
+                   for cat in CATS},
+        }
+    validated["课次"] = [slots[date] for date in sorted(slots)]
+    return validated
+
+
+def select_edit_activity(pool, appointments, category, date, allow_repeat, current=None, name=None):
+    candidates = pool
+    if name is not None:
+        candidates = [activity for activity in candidates if activity["名称"].strip() == name]
+        if not candidates:
+            raise ValueError(f"「{date}」的{category}活动库中找不到「{name}」。")
+    used = {appointment["活动"][category]["名称"].strip() for appointment in appointments}
+    alternatives = [activity for activity in candidates if activity["名称"].strip() != current]
+    unused = [activity for activity in alternatives if activity["名称"].strip() not in used]
+    choices = unused or (alternatives if allow_repeat else [])
+    if not choices:
+        hint = "经确认允许复用后可加 --allow-repeat。" if alternatives else "请补充该类活动库或更换活动名称。"
+        raise ValueError(f"「{date}」没有可选的{category}活动。{hint}")
+    return random.choice(choices)
+
+
+def edit_parts(value, flag, maxsplit=1):
+    parts = [part.strip() for part in value.split("=", maxsplit)]
+    if len(parts) < 2 or not all(parts):
+        raise ValueError(f"{flag} 的值「{value}」有误，请用等号连接日期和修改内容。")
+    return parts
+
+
+def revise_plan(plan, options):
+    year, month = parse_month(plan["月份"])
+    appointments = {lesson["日期"]: {**lesson, "活动": dict(lesson["活动"])} for lesson in plan["课次"]}
+    for value in options.set_time:
+        raw_date, raw_time = edit_parts(value, "--set-time")
+        date = date_label(parse_lesson_date(year, month, raw_date))
+        if date not in appointments:
+            raise ValueError(f"计划中没有「{date}」这节课。")
+        _, appointments[date]["时间"] = parse_lesson_time(date, raw_time)
+
+    library = load_lib() if options.replace_activity or options.add_lesson else {}
+    # 先应用替换，补课时将修订后已有的活动排除在默认候选之外。
+    for value in options.replace_activity:
+        raw_date, category, *names = edit_parts(value, "--replace-activity", maxsplit=2)
+        date = date_label(parse_lesson_date(year, month, raw_date))
+        if date not in appointments:
+            raise ValueError(f"计划中没有「{date}」这节课。")
+        if category not in CATS:
+            raise ValueError(f"活动类别「{category}」无效，请使用：{'、'.join(CATS)}。")
+        activity = appointments[date]["活动"][category]
+        appointments[date]["活动"][category] = select_edit_activity(
+            library[category], appointments.values(), category, date, options.allow_repeat,
+            current=activity["名称"].strip(), name=names[0] if names else None,
+        )
+
+    for value in options.add_lesson:
+        raw_date, raw_time = edit_parts(value, "--add-lesson")
+        date = date_label(parse_lesson_date(year, month, raw_date))
+        if date in appointments:
+            raise ValueError(f"「{date}」已有一节课。改动课时请使用 --set-time。")
+        _, time_text = parse_lesson_time(date, raw_time)
+        activities = {
+            category: select_edit_activity(library[category], appointments.values(), category, date,
+                                           options.allow_repeat)
+            for category in CATS
+        }
+        appointments[date] = {"日期": date, "时间": time_text, "活动": activities}
+    return {**plan, "课次": list(appointments.values())}
+
+
+def export_plan(plan, out, plan_out=None, source=None):
+    if plan_out is None:
+        build(content_from_plan(plan), out, validate=True)
+        return
+    if source is not None and source.resolve() in (out.resolve(), plan_out.resolve()):
+        raise ValueError("修订输出不能覆盖原计划，请使用其他文件名。")
+    if plan_out.resolve() == out.resolve():
+        raise ValueError("Word 输出和计划文件须使用不同路径。")
+    if plan_out.is_dir():
+        raise ValueError(f"计划输出路径是目录：{plan_out}")
+    plan = validate_saved_plan(plan)
+    plan_out.parent.mkdir(parents=True, exist_ok=True)
+    saved = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=plan_out.parent, delete=False) as stream:
+            saved = Path(stream.name)
+            json.dump(plan, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+        build(content_from_plan(plan), out, validate=True)
+        try:
+            saved.replace(plan_out)
+        except OSError as exc:
+            raise ValueError(f"Word 已保存到「{out}」，但无法发布计划文件「{plan_out}」：{exc}") from exc
+    finally:
+        if saved is not None:
+            saved.unlink(missing_ok=True)
+
+
+def run_revision(args):
+    parser = argparse.ArgumentParser(description="从本地计划局部重出教案。", prog="generate.py revise")
+    parser.add_argument("plan", type=Path, help="已有的计划文件")
+    parser.add_argument("--out", required=True, type=Path, help="修订版 Word 路径")
+    parser.add_argument("--save-plan", type=Path, help="新计划文件路径，默认保存为同名 .plan.json")
+    parser.add_argument("--set-time", action="append", default=[], metavar="日期=时间", help="修改既有课次的时间")
+    parser.add_argument("--add-lesson", action="append", default=[], metavar="日期=时间", help="新增一节课")
+    parser.add_argument("--replace-activity", action="append", default=[], metavar="日期=类别[=名称]",
+                        help="替换指定类别的活动，可指定活动库中的名称")
+    parser.add_argument("--allow-repeat", action="store_true", help="允许复用同月已有的同类活动")
+    options = parser.parse_args(args)
+    try:
+        plan_out = options.save_plan or options.out.with_suffix(".plan.json")
+        source = validate_saved_plan(json.loads(options.plan.read_text(encoding="utf-8")))
+        revised = revise_plan(source, options)
+        export_plan(revised, options.out, plan_out, options.plan)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+    print("已生成：", options.out)
+    print("已保存计划：", plan_out)
+
+
 def main():
     args = sys.argv[1:]
+    if args and args[0] == "revise":
+        run_revision(args[1:])
+        return
     if args and not args[0].startswith("-"):
         parser = argparse.ArgumentParser(description="按已有内容 JSON 生成感统教案。")
         parser.add_argument("content_json", type=Path)
@@ -1014,7 +1213,7 @@ def main():
 
     parser = argparse.ArgumentParser(
         description="按排课生成小海星感统训练教案。",
-        epilog="也支持已有内容 JSON：python3 scripts/generate.py 内容.json 输出.docx",
+        epilog="局部重出请运行 generate.py revise --help。已有内容 JSON 仍可用 内容.json 输出.docx 生成。",
     )
     parser.add_argument("--name", required=True, type=str.strip, help="孩子姓名")
     parser.add_argument("--month", required=True, type=str.strip, help="计划月份，如 2026年11月")
@@ -1025,6 +1224,7 @@ def main():
     parser.add_argument("--teacher", default="", type=str.strip, help="康复人员，默认殷素素")
     parser.add_argument("--site", default="", type=str.strip, help="场地，默认感统室01")
     parser.add_argument("--out", type=Path, help="DOCX 输出路径，默认保存到输出目录")
+    parser.add_argument("--save-plan", type=Path, help="另外保存用于局部重出的本地 .plan.json")
     parser.add_argument("--allow-repeat", action="store_true", help="活动不足时允许复用已有活动")
     options = parser.parse_args(args)
     dates = re.split(r"[,，]", options.dates) if options.dates.strip() else []
@@ -1032,15 +1232,17 @@ def main():
     filename = re.sub(r'[<>:"/\\|?*]', "-", f"{options.name}_{options.month}_感统教案.docx")
     out = options.out or Path("输出") / filename
     try:
-        content = auto_content(options.name, options.month, dates, options.time,
-                               options.teacher, options.site, times, allow_repeat=options.allow_repeat)
-        build(content, out, validate=True)
+        plan = new_plan(options.name, options.month, dates, options.time,
+                        options.teacher, options.site, times, allow_repeat=options.allow_repeat)
+        export_plan(plan, out, options.save_plan)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     print("已生成：", out)
+    if options.save_plan:
+        print("已保存计划：", options.save_plan)
     print("本次抽到的活动：")
-    for cat, activities in content["月计划"].items():
-        print("  ", cat, "→", "、".join(activities))
+    for cat in CATS:
+        print("  ", cat, "→", "、".join(lesson["活动"][cat]["名称"] for lesson in plan["课次"]))
 
 
 if __name__ == "__main__":
