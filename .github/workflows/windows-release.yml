@@ -7,6 +7,7 @@ permissions:
 jobs:
   package:
     runs-on: windows-2022
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -23,7 +24,7 @@ jobs:
         run: |
           Expand-Archive dist/sensory-lesson-plan-windows-x64.zip build/verified
           $p = Start-Process 'build/verified/小海星教案/小海星教案.exe' -ArgumentList '--self-test', 'build' -PassThru -Wait
-          if ($p.ExitCode -ne 0 -or !(Test-Path build/test.docx) -or !(Test-Path build/test.plan.json)) { throw 'Packaged application verification failed' }
+          if ($p.ExitCode -ne 0 -or !(Test-Path build/test.docx) -or !(Test-Path build/test.plan.json) -or !(Test-Path build/revised.docx)) { throw 'Packaged application verification failed' }
       - name: Publish verified ZIP
         shell: pwsh
         env:

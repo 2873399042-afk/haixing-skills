@@ -148,6 +148,12 @@ def main():
         plan = g.new_plan("测试学员", "2026年12月", ["12.8"], "9:00-10:00", "", "", None, allow_repeat=False)
         out = directory / "test.docx"
         g.export_plan(plan, out, out.with_suffix(".plan.json"))
+        source = out.with_suffix(".plan.json")
+        saved = g.validate_saved_plan(json.loads(source.read_text(encoding="utf-8")))
+        options = SimpleNamespace(set_time=["12.8=10:00-11:00"], add_lesson=[], replace_activity=[], allow_repeat=False)
+        revised = g.revise_plan(saved, options)
+        revised_out = directory / "revised.docx"
+        g.export_plan(revised, revised_out, revised_out.with_suffix(".plan.json"), source)
         root.destroy()
     else:
         root.mainloop()
