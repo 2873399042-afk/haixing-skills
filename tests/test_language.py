@@ -47,3 +47,28 @@ class LanguagePlanTest(unittest.TestCase):
         self.plan["课次"].append(deepcopy(self.lesson))
         with self.assertRaisesRegex(ValueError, "每天只能"):
             language.read_lessons(self.plan)
+
+    def test_project_names_match_week_and_daily_tables(self):
+        self.lesson["活动"][0]["目标"] = "旧计划中不同的教学目标描述"
+        second_lesson = deepcopy(self.lesson)
+        second_lesson["日期"] = "12.10"
+        second_lesson["活动"][0]["名称"] = "按形状找卡片"
+        second_lesson["活动"][0]["过程"] = "老师示范找出圆形卡片，再请学生按指令找出正方形。"
+        self.plan["课次"].append(second_lesson)
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "language.docx"
+            language.render(self.plan, out)
+            _, week, first_day, second_day, _ = Document(out).tables
+            self.assertEqual(week.cell(0, 1).text.splitlines(), [
+                "认知训练：按颜色取笔、按形状找卡片",
+                "言语和语言训练：开口借笔",
+                "社会适应能力训练：轮流画线",
+            ])
+            for day, lesson in zip((first_day, second_day), self.plan["课次"]):
+                activities = lesson["活动"]
+                self.assertEqual([day.cell(row, 1).text for row in range(4, 7)],
+                                 [activity["名称"] for activity in activities])
+                self.assertEqual(day.cell(10, 0).text.splitlines(), [
+                    f"{index}. {activity['名称']}：{activity['过程']}"
+                    for index, activity in enumerate(activities, 1)
+                ])

@@ -41,7 +41,7 @@ def read_lessons(plan):
                 set(CATEGORIES[:3]), {CATEGORIES[0], CATEGORIES[1], CATEGORIES[3]}):
             raise ValueError(f"{date} 应安排认知、言语和语言、情绪行为或社会适应各一项。")
         for activity in activities:
-            for field in ("名称", "目标", "过程", "教具"):
+            for field in ("名称", "过程", "教具"):
                 required(activity, field)
         lessons[date] = (time, activities)
     if not lessons:
@@ -137,7 +137,7 @@ def render(plan, output):
                     ["日期", short(date), "时间", time],
                     ["课程名称", "、".join(a["类别"] for a in activities)],
                     ["教学目标与反馈", "教学目标", "完成情况"]]
-            rows.extend([["", a["目标"], "独立完成□ 辅助完成□ 未完成□"] for a in activities])
+            rows.extend([["", a["名称"], "独立完成□ 辅助完成□ 未完成□"] for a in activities])
             rows.extend([["教具准备", "、".join(materials)], ["主要教法", "示范、提示", "主要学法", "模仿、练习"],
                          ["教学过程"],
                          ["\n".join(f"{i}. {a['名称']}：{a['过程']}" for i, a in enumerate(activities, 1))],
