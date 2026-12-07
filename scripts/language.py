@@ -130,8 +130,7 @@ def render(plan, output):
         form(doc, templates[1], [["康复目标", goal_text(goals(week))], ["完成情况", ""],
                                 ["家长签字", ""], ["康复人员", teacher + "　签字："]],
              [75, 44, 18, 18])
-        for index, (date, (time, activities)) in enumerate(week):
-            phase = ("新授", "复习", "巩固")[min(index, 2)]
+        for date, (time, activities) in week:
             title(doc, "小海星儿童康复训练教案", True)
             materials = dict.fromkeys(a["教具"] for a in activities)
             rows = [["姓名", name, "康复人员", f"{teacher}（{site}）"],
@@ -140,7 +139,7 @@ def render(plan, output):
                     ["教学目标与反馈", "教学目标", "完成情况"]]
             rows.extend([["", a["目标"], "独立完成□ 辅助完成□ 未完成□"] for a in activities])
             rows.extend([["教具准备", "、".join(materials)], ["主要教法", "示范、提示", "主要学法", "模仿、练习"],
-                         [f"教学过程（{phase}）"],
+                         ["教学过程"],
                          ["\n".join(f"{i}. {a['名称']}：{a['过程']}" for i, a in enumerate(activities, 1))],
                          ["家长同训", "老师是否现场沟通指导？ 是□ 否□\n家长是否参与教学？ 是□ 否□\n家长签字："]])
             form(doc, templates[2], rows, [10, 10, 12, 10, 15, 15, 15, 12, 12, 10, 52, 22])

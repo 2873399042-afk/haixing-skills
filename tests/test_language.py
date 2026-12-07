@@ -22,18 +22,21 @@ class LanguagePlanTest(unittest.TestCase):
         self.plan["课次"] = [dict(deepcopy(self.lesson), 日期=date, 时间=time)
                             for date, time in [("12.14", "11:00-12:00"), ("12.13", "9:00-10:00"),
                                                ("12.8", "14:00-15:00"), ("12.11", "10:00-11:00")]]
+        for lesson, content in zip(self.plan["课次"], ("复习借笔", "学习归还", "学习借笔", "学习道谢")):
+            lesson["活动"][1]["过程"] = content
         with tempfile.TemporaryDirectory() as folder:
             out = Path(folder) / "language.docx"
             language.render(self.plan, out)
             doc = Document(out)
             self.assertEqual(len(doc.tables), 8)
             self.assertEqual(len(doc.sections), 2)
-            for index, date, time, phase in [(2, "12.8", "14:00-15:00", "新授"),
-                                            (3, "12.11", "10:00-11:00", "复习"),
-                                            (4, "12.13", "9:00-10:00", "巩固"),
-                                            (6, "12.14", "11:00-12:00", "新授")]:
+            for index, date, time, content in [(2, "12.8", "14:00-15:00", "学习借笔"),
+                                            (3, "12.11", "10:00-11:00", "学习道谢"),
+                                            (4, "12.13", "9:00-10:00", "学习归还"),
+                                            (6, "12.14", "11:00-12:00", "复习借笔")]:
                 t = doc.tables[index]
-                for expected in (date, time, phase, "殷素素"):
+                self.assertEqual(t.cell(9, 0).text, "教学过程")
+                for expected in (date, time, content, "殷素素"):
                     self.assertIn(expected, t._tbl.xml)
             self.assertEqual(doc.tables[-1].cell(2, 2).text, "")
 
