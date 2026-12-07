@@ -19,6 +19,7 @@ class LanguagePlanTest(unittest.TestCase):
         self.lesson = self.plan["课次"][0]
 
     def test_week_boundaries_and_time_pairing(self):
+        self.plan["训练重点"] = "旧计划中的个性化文字"
         self.plan["课次"] = [dict(deepcopy(self.lesson), 日期=date, 时间=time)
                             for date, time in [("12.14", "11:00-12:00"), ("12.13", "9:00-10:00"),
                                                ("12.8", "14:00-15:00"), ("12.11", "10:00-11:00")]]
@@ -30,6 +31,8 @@ class LanguagePlanTest(unittest.TestCase):
             doc = Document(out)
             self.assertEqual(len(doc.tables), 8)
             self.assertEqual(len(doc.sections), 2)
+            self.assertEqual(doc.tables[0].cell(1, 1).text,
+                             "主要存在的问题：认知、言语和语言、社会适应、情绪和行为")
             for index, date, time, content in [(2, "12.8", "14:00-15:00", "学习借笔"),
                                             (3, "12.11", "10:00-11:00", "学习道谢"),
                                             (4, "12.13", "9:00-10:00", "学习归还"),
