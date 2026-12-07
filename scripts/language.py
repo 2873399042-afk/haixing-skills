@@ -119,7 +119,7 @@ def render(plan, output):
         ["", "主要存在的问题：认知、言语和语言、社会适应、情绪和行为"],
         ["康复计划", goal_text(summary, True)], ["训练地点", site],
         ["训练指导", plan.get("训练指导", "")], ["家长签名", "", "制定计划日期", month],
-        ["康复人员", teacher + "　签字：", "", ""]], [14, 22, 70, 18, 24, 16, 16])
+        ["康复人员", teacher, "", ""]], [14, 22, 70, 18, 24, 16, 16])
     weeks = defaultdict(list)
     for date, details in lessons:
         weeks[date - timedelta(days=date.weekday())].append((date, details))
@@ -128,7 +128,7 @@ def render(plan, output):
         doc.add_paragraph(f"姓名：{name}　　年龄：{age}岁　　上课日期：" +
                           "、".join(short(date) for date, _ in week))
         form(doc, templates[1], [["康复目标", goal_text(goals(week))], ["完成情况", ""],
-                                ["家长签字", ""], ["康复人员", teacher + "　签字："]],
+                                ["家长签字", ""], ["康复人员", teacher]],
              [75, 44, 18, 18])
         for date, (time, activities) in week:
             title(doc, "小海星儿童康复训练教案", True)
