@@ -1,0 +1,43 @@
+import json
+import sys
+import tempfile
+import unittest
+from copy import deepcopy
+from pathlib import Path
+
+from docx import Document
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import language
+
+
+class LanguagePlanTest(unittest.TestCase):
+    def setUp(self):
+        guide = (ROOT / "references/语言教案.md").read_text(encoding="utf-8")
+        self.plan = json.loads(guide.split("```json\n")[1].split("```")[0])
+        self.lesson = self.plan["课次"][0]
+
+    def test_week_boundaries_and_time_pairing(self):
+        self.plan["课次"] = [dict(deepcopy(self.lesson), 日期=date, 时间=time)
+                            for date, time in [("12.14", "11:00-12:00"), ("12.13", "9:00-10:00"),
+                                               ("12.8", "14:00-15:00"), ("12.11", "10:00-11:00")]]
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "language.docx"
+            language.render(self.plan, out)
+            doc = Document(out)
+            self.assertEqual(len(doc.tables), 8)
+            self.assertEqual(len(doc.sections), 2)
+            for index, date, time, phase in [(2, "12.8", "14:00-15:00", "新授"),
+                                            (3, "12.11", "10:00-11:00", "复习"),
+                                            (4, "12.13", "9:00-10:00", "巩固"),
+                                            (6, "12.14", "11:00-12:00", "新授")]:
+                t = doc.tables[index]
+                for expected in (date, time, phase, "殷素素"):
+                    self.assertIn(expected, t._tbl.xml)
+            self.assertEqual(doc.tables[-1].cell(2, 2).text, "")
+
+    def test_duplicate_day(self):
+        self.plan["课次"].append(deepcopy(self.lesson))
+        with self.assertRaisesRegex(ValueError, "每天只能"):
+            language.read_lessons(self.plan)
