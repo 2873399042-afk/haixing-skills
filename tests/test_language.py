@@ -33,7 +33,8 @@ class LanguagePlanTest(unittest.TestCase):
             self.assertEqual(len(doc.sections), 2)
             self.assertEqual(doc.tables[0].cell(1, 1).text,
                              "主要存在的问题：认知、言语和语言、社会适应、情绪和行为")
-            self.assertEqual(doc.tables[0].cell(6, 1).text, "殷素素")
+            self.assertEqual(doc.tables[0].cell(6, 0).text, "康复人员")
+            self.assertEqual(doc.tables[0].cell(6, 1).text, "")
             for index in (1, 5):
                 self.assertEqual(doc.tables[index].cell(3, 1).text, "殷素素")
                 self.assertEqual(doc.tables[index].cell(2, 0).text, "家长签字")

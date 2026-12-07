@@ -119,7 +119,7 @@ def render(plan, output):
         ["", "主要存在的问题：认知、言语和语言、社会适应、情绪和行为"],
         ["康复计划", goal_text(summary, True)], ["训练地点", site],
         ["训练指导", plan.get("训练指导", "")], ["家长签名", "", "制定计划日期", month],
-        ["康复人员", teacher, "", ""]], [14, 22, 70, 18, 24, 16, 16])
+        ["康复人员", "", "", ""]], [14, 22, 70, 18, 24, 16, 16])
     weeks = defaultdict(list)
     for date, details in lessons:
         weeks[date - timedelta(days=date.weekday())].append((date, details))
